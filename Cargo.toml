@@ -1,0 +1,13 @@
+[package]
+name = "lz-atlas"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Headless ATLAS execution client and Rust SDK"
+license = "MIT"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+overflow-checks = true

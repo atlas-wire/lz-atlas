@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Install native dependencies (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libsecp256k1-dev libsodium-dev libcurl4-openssl-dev libssl-dev
+          if ! pkg-config --variable=supported_protocols libcurl | grep -qiE '(^| )WSS( |$)'; then
+            curl -fsSL https://curl.se/download/curl-8.12.1.tar.gz -o /tmp/curl.tar.gz
+            tar -xzf /tmp/curl.tar.gz -C /tmp
+            cd /tmp/curl-8.12.1
+            ./configure --prefix=/opt/curl --with-openssl --enable-websockets --disable-ldap --disable-ldaps
+            make -j"$(nproc)"
+            sudo make install
+            echo "PKG_CONFIG_PATH=/opt/curl/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+            echo "LD_LIBRARY_PATH=/opt/curl/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install native dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install pkg-config secp256k1 libsodium curl
+          echo "PKG_CONFIG_PATH=$(brew --prefix)/opt/curl/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy check
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run test suite
+        run: cargo test --locked
+
+      - name: Install Lean 4 and verify proofs
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          export PATH="$HOME/.elan/bin:$PATH"
+          elan toolchain install "$(cat lean-toolchain)"
+          lean proofs/Execution.lean
+
+      - name: Verify TLA+ models with TLC
+        run: |
+          curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o /tmp/tla2tools.jar
+          java -XX:+UseParallelGC -cp /tmp/tla2tools.jar tlc2.TLC -cleanup -config proofs/Journal.cfg proofs/Journal.tla
+          if java -XX:+UseParallelGC -cp /tmp/tla2tools.jar tlc2.TLC -cleanup -config proofs/Journal_Buggy.cfg proofs/Journal.tla; then
+            echo "Expected Journal_Buggy.cfg to fail"
+            exit 1
+          fi
+          java -XX:+UseParallelGC -cp /tmp/tla2tools.jar tlc2.TLC -cleanup -config proofs/Timeout.cfg proofs/Timeout.tla
+          if java -XX:+UseParallelGC -cp /tmp/tla2tools.jar tlc2.TLC -cleanup -config proofs/Timeout_Buggy.cfg proofs/Timeout.tla; then
+            echo "Expected Timeout_Buggy.cfg to fail"
+            exit 1
+          fi
